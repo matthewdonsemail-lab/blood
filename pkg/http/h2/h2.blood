@@ -87,6 +87,13 @@ pub const H2_CONNECTION_WINDOW: u32 = 16_777_216
 /// Upper bound enforced on `H2Config.max_streams` when opening a connection.
 pub const H2_MAX_STREAMS_CAP: u32 = 16_384
 
+/// One SETTINGS parameter as it appears on the wire (RFC 9113 §6.5.2).
+@derive(Copy, Eq, Show)
+pub struct H2Setting {
+    pub key: u16 = 0,
+    pub value: u32 = 0,
+}
+
 @derive(Copy)
 pub struct H2Config {
     pub max_streams: u32 = 256,
@@ -125,6 +132,13 @@ pub struct H2Config {
     /// Connection receive window. Above 65,535 an opening stream-0 WINDOW_UPDATE carries the
     /// difference. Ordinary default 65,535 keeps the old wire bytes.
     pub connection_window: u32 = 65_535,
+    /// Opening SETTINGS entries sent in this order when `settings_len > 0`, replacing the
+    /// built-in client/server template so a caller can send another endpoint's parameter
+    /// values and order. Each key may appear once. Key 1 (HEADER_TABLE_SIZE) also raises
+    /// the decoder limit to the largest value listed.
+    pub settings: [H2Setting; 8] = [H2Setting {}; 8],
+    /// Entries used in `settings`; 0 keeps the built-in template (at most 8).
+    pub settings_len: u64 = 0,
 }
 
 /// Streaming preset: 4 MiB + 64 KiB stream window, 16 MiB connection window. The outbound
@@ -539,24 +553,37 @@ pub fn H2Conn.open_with_key(role: H2Role, config: H2Config, key: std.crypto.SipK
     if client { out.push_str(H2_PREFACE) }
     let stream_window = h2_stream_limit(bounded)
     let connection_window = h2_connection_limit(bounded)
-    let settings_len: u64 = (if client { 18 } else { 12 }) + (if stream_window != H2_WINDOW { 6 } else { 0 })
+    let custom: u64 = std.num.min<u64>(bounded.settings_len, 8)
+    let settings_len: u64 = if custom > 0 { 6 * custom }
+        else { (if client { 18 } else { 12 }) + (if stream_window != H2_WINDOW { 6 } else { 0 }) }
     h2_prefix(mut out, .Settings, H2Flags.none(), 0, settings_len)
-    if client { h2_setting(mut out, 2, 0) }
-    h2_setting(mut out, 3, if client { 0 } else { bounded.max_streams })
-    if stream_window != H2_WINDOW { h2_setting(mut out, 4, stream_window) }
-    h2_setting(mut out, 6, std.num.min<u64>(bounded.max_header_list, 0xffff_ffff).to_u32())
+    let table_limit: u64 = HPACK_LIMIT
+    if custom > 0 {
+        for i in 0..custom {
+            let st: H2Setting = bounded.settings[i]
+            h2_setting(mut out, st.key, st.value)
+            if st.key == 1u16 && st.value.to_u64() > table_limit { table_limit = st.value.to_u64() }
+        }
+    } else {
+        if client { h2_setting(mut out, 2, 0) }
+        h2_setting(mut out, 3, if client { 0 } else { bounded.max_streams })
+        if stream_window != H2_WINDOW { h2_setting(mut out, 4, stream_window) }
+        h2_setting(mut out, 6, std.num.min<u64>(bounded.max_header_list, 0xffff_ffff).to_u32())
+    }
     if connection_window > H2_WINDOW {
         h2_control(mut out, .WindowUpdate, 0, connection_window - H2_WINDOW)
     }
     let phase: H2Phase = if client { .Settings } else { .Magic(0) }
     let window = H2_WINDOW.to_i64()
-    H2Conn {
+    let conn = H2Conn {
         conn_id: h2_next_conn_id(),
         role, cfg: bounded, phase, peer_window: window, send_window: window,
         recv_window: connection_window, hash_key: key,
         peer_list: h2_send_list_cap(bounded), frame: std.bytes.Bytes.new(), compressed: std.bytes.Bytes.new(),
         grpc_scratch: std.bytes.Bytes.new(),
     }
+    conn.decoder.limit = table_limit
+    conn
 }
 
 /// Keyed constructor is [[H2Conn.open_with_key]]; `open` passes an all-zero `SipKey` until
@@ -1187,6 +1214,7 @@ priv fn h2_zeroize_message(mut m: H2Message) {
     h2_zeroize_fields(mut m.headers)
     std.crypto.Wipe.wipe_in_place(mut m.body)
     h2_zeroize_fields(mut m.trailers)
+    std.crypto.Wipe.wipe_in_place(mut m.raw_header_block)
 }
 
 /// Wipes connection scratch buffers, the HPACK decoder, cached gRPC header metadata and every

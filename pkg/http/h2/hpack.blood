@@ -160,6 +160,9 @@ pub struct Hpack {
     priv count: u64 = 0,
     priv used: u64 = 0,
     priv capacity: u64 = HPACK_LIMIT,
+    /// Largest dynamic table size a peer's size update may name; the default is the
+    /// 4,096-byte limit, raised by an advertised SETTINGS_HEADER_TABLE_SIZE above it.
+    priv limit: u64 = HPACK_LIMIT,
     priv gen_next: u64 = 1,
     priv name_credit: u64 = HPACK_NAME_BURST,
     priv huff_name: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -650,7 +653,7 @@ priv fn hpack_literal_decode(mut hp: Hpack, src: [u8], mut at: u64) -> H2Field f
 priv fn hpack_decode_size_update(mut hp: Hpack, src: [u8], mut at: u64, size: u64, mut updates: u64) fails { HpackError } {
     if size != 0u64 || updates == 2u64 { fail HpackError.Compression }
     let cap: u64 = hpack_int(src, mut at, 31u8)?
-    if cap > HPACK_LIMIT || (updates != 0u64 && cap < hp.capacity) { fail HpackError.Compression }
+    if cap > hp.limit || (updates != 0u64 && cap < hp.capacity) { fail HpackError.Compression }
     hp.capacity = cap
     hpack_evict(mut hp, 0u64)
     updates += 1u64

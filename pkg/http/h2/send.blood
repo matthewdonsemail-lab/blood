@@ -35,13 +35,48 @@ priv fn h2_emit(mut c: H2Conn, id: u32, fields: Vec<H2Field>, end: bool, mut out
     }
 }
 
+priv fn h2_emit_raw(mut c: H2Conn, id: u32, raw: Vec<u8>, end: bool, mut out: std.bytes.Bytes) {
+    let hdr_at = out.len()
+    out.resize(hdr_at + 9, 0)
+    out.push_bytes(raw)
+    let total = out.len() - hdr_at - 9
+    if total <= H2_FRAME_CAP {
+        let flags = H2Flags.none()
+        if end { flags = flags.with_end_stream() }
+        flags = flags.with_end_headers()
+        h2_prefix_at(mut out, hdr_at, .Headers, flags, id, total)
+        return
+    }
+    let block = std.bytes.Bytes.with_capacity(total)
+    defer block.zeroize()
+    block.push_bytes(out.view_range(hdr_at + 9, out.len()))
+    out.truncate(hdr_at)
+    let at: u64 = 0
+    loop {
+        let n = std.num.min<u64>(H2_FRAME_CAP, block.len() - at)
+        let kind: H2FrameKind = if at == 0 { .Headers } else { .Continuation }
+        let flags = H2Flags.none()
+        if end && at == 0 { flags = flags.with_end_stream() }
+        if at + n == block.len() { flags = flags.with_end_headers() }
+        h2_prefix(mut out, kind, flags, id, n)
+        out.push_bytes(block.view_range(at, at + n))
+        at += n
+        if at == block.len() { break }
+    }
+}
+
 /// Retain just the pending body and trailers after encoding the head.
 priv fn h2_enqueue(mut c: H2Conn, slot: u64, move message: H2Message, mut out: std.bytes.Bytes) {
-    let H2Message { headers, body, trailers } = move message
+    let H2Message { headers, body, trailers, raw_header_block } = move message
     let id = c.streams[slot].id
     let end = body.len() == 0 && trailers.len() == 0
-    h2_emit(mut c, id, headers, end, mut out)
+    if raw_header_block.len() > 0 {
+        h2_emit_raw(mut c, id, raw_header_block, end, mut out)
+    } else {
+        h2_emit(mut c, id, headers, end, mut out)
+    }
     h2_zeroize_fields(mut headers)
+    std.crypto.Wipe.wipe_in_place(mut raw_header_block)
     if body.len() == 0 {
         // A trailing field block is not subject to flow control.
         if !end {

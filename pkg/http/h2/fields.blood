@@ -36,6 +36,11 @@ pub struct H2Message {
     pub headers: Vec<H2Field> = [],
     pub body: Vec<u8> = [],
     pub trailers: Vec<H2Field> = [],
+    /// Request head bytes to send instead of encoding `headers`, when non-empty.
+    /// `headers` is still validated as usual (method, `:scheme`, `:authority`, `:path`,
+    /// field limits) and gives the connection its stream metadata; the exact HPACK bytes
+    /// here are framed after HEADERS instead of running the connection's encoder.
+    pub raw_header_block: Vec<u8> = [],
 }
 
 priv fn h2_authority_of(url: Url) -> str {

@@ -55,6 +55,25 @@ pub fn H2Socket.accept(move fd: std.os.Fd, config: H2Config) -> H2Socket
     h2_socket(socket_io(move peer, move poll), .Server, config)
 }
 
+/// Build an HTTP/2 client over an already-established TLS stream (e.g. one
+/// obtained from `tls.io.Handshake.from_client_manual` or a CONNECT tunnel).
+/// The caller owns the poller and the stream; ALPN is whatever the handshake
+/// negotiated. Authority is the origin host the client will speak to.
+pub fn H2Socket.over_tls(move stream: tls.io.Stream, move poll: std.sys.Poller, authority: str, config: H2Config) -> H2Socket
+    needs { std.sys.Poll } {
+    let socket = h2_socket(SocketIO { transport: .Tls(stream), poll }, .Client, config)
+    socket.authority = authority
+    socket
+}
+
+/// Build an HTTP/2 client over an already-established cleartext fd (h2c).
+pub fn H2Socket.over_fd(move fd: std.os.Fd, move poll: std.sys.Poller, authority: str, config: H2Config) -> H2Socket
+    needs { std.sys.Poll } {
+    let socket = h2_socket(socket_io(move fd, move poll), .Client, config)
+    socket.authority = authority
+    socket
+}
+
 pub fn H2Socket.active(socket: H2Socket) -> u64 { socket.conn.active() }
 pub fn H2Socket.draining(socket: H2Socket) -> bool { socket.conn.draining() }
 
